@@ -109,6 +109,17 @@ kbd{border-radius:7px;padding:1px 7px;font:inherit;font-size:11px;box-shadow:var
 .cmp .judge{display:flex;gap:8px}
 .cmp .judge button{flex:1;justify-content:center;gap:6px;font-size:12.5px}
 .cmp .judge .ok{color:#12865a}.cmp .judge .bad{color:#c93a3a}
+.cmpgrid{display:grid;gap:16px;align-items:start}
+.cmpgrid .pane{background:var(--bg);border-radius:24px;box-shadow:var(--up);padding:12px;display:flex;flex-direction:column;gap:10px;min-width:0}
+.cmpgrid .cshot{position:relative;border-radius:16px;overflow:hidden;background:#0d0e11;box-shadow:inset 0 0 0 1px #0006;height:min(44vh,400px)}
+.cmpgrid .cshot .med{position:absolute;inset:0;display:flex;align-items:center;justify-content:center}
+.cmpgrid .cshot .med img,.cmpgrid .cshot .med canvas,.cmpgrid .cshot .med video{display:block;width:auto;height:auto;max-width:100%;max-height:100%;object-fit:contain}
+.cmpgrid .cshot .cap{position:absolute;left:0;right:0;bottom:0;padding:30px 12px 9px;background:linear-gradient(transparent,#000c);font-size:12px;display:flex;justify-content:space-between;gap:8px}
+.cmpgrid .judge{display:flex;gap:6px}
+.cmpgrid .judge button{flex:1;justify-content:center;gap:5px;font-size:12px;padding:7px 4px}
+.cmpgrid .judge .ok{color:#12865a}.cmpgrid .judge .bad{color:#c93a3a}
+.cmpgrid .decided{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:#000a;font-weight:700;font-size:15px;letter-spacing:-.02em;text-shadow:0 1px 3px #000}
+@media(max-width:820px){.cmpgrid{grid-template-columns:1fr!important}}
 .cmp .slotempty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:22px;color:#8b93a7;font-size:13px;line-height:1.5}
 .hintrow{display:flex;gap:14px;flex-wrap:wrap;justify-content:center;color:var(--mu);font-size:12px;margin-top:16px}
 .num{position:absolute;top:14px;left:14px;background:var(--bg);box-shadow:var(--us);color:var(--ac);border-radius:12px;padding:0 9px;font-weight:700;font-size:13px;z-index:1}
@@ -751,15 +762,40 @@ function guideSVG(){
 }
 
 /* ---------- compare two photos ---------- */
-const cmp={a:null,b:null,back:'grid',seen:new Set(),src:'new'};
+const cmp={a:null,b:null,back:'grid',seen:new Set(),src:'new',many:null};
 const cmpColName=id=>((cols().find(c=>c.id===id)||{n:''}).n);
 function cmpPool(){return items.filter(i=>i.st===cmp.src&&tmatch(i)&&smatch(i)&&!cmp.seen.has(i.key))}
 function cmpStart(ka,kb){
   const m=by();
   if(!ka||!kb||!m[ka]||!m[kb]||ka===kb){toast('Pick two photos to compare');return}
-  cmp.a=ka;cmp.b=kb;cmp.seen=new Set([ka,kb]);
+  cmp.a=ka;cmp.b=kb;cmp.many=null;cmp.seen=new Set([ka,kb]);
   cmp.back=view==='compare'?cmp.back:view;cmp.src=cur;
   view='compare';sel.clear();render();
+}
+const cmpStateName={final:'Final cut',later:'Save for later',no:'Rejected'};
+const cmpStateCol={final:'#7d44d6',later:'#b97800',no:'#c93a3a'};
+function cmpStartMany(keys){
+  const m=by(),ks=keys.filter(k=>m[k]).slice(0,12);
+  if(ks.length<2){toast('Pick two or more photos');return}
+  cmp.many=ks;cmp.a=null;cmp.b=null;cmp.src=cur;
+  cmp.back=view==='compare'?(cmp.back||'grid'):view;
+  view='compare';sel.clear();render();
+}
+function rCompareMany(){
+  const m=by(),ks=cmp.many.filter(k=>m[k]);
+  if(ks.length<2){cmp.many=null;view=cmp.back==='compare'?'grid':cmp.back;return render()}
+  const cols=ks.length<=3?ks.length:(ks.length===4?2:3);
+  $('#body').innerHTML=`<div class="cmpwrap">
+  <div class="cmpbar"><b>Compare ${ks.length}</b><span style="color:var(--mu);font-size:12.5px">give each frame a home, or press Done to leave them</span><span class="sp"></span>
+    <button data-cmpdone>${ic('check',15)} Done</button></div>
+  <div class="cmpgrid" style="grid-template-columns:repeat(${cols},minmax(0,1fr))">
+    ${ks.map((k,i)=>{const it=m[k];return `<div class="pane" data-pane="${i}">
+      <div class="cshot"><div class="med" id="medM${i}"></div>${guideSVG()}<div class="cap"><span>${esc(it.file.name)}</span><span>${esc(cmpColName(it.st))}</span></div></div>
+      <div class="judge"><button class="ok" data-cmpmany="final" data-i="${i}">${ic('check',15)} Keep</button><button data-cmpmany="later" data-i="${i}">${ic('clock',15)} Later</button><button class="bad" data-cmpmany="no" data-i="${i}">${ic('x',15)} Reject</button></div>
+    </div>`}).join('')}
+  </div>
+  <div class="hintrow"><span><kbd>1</kbd> to <kbd>9</kbd> pick a frame</span><span><kbd>K</kbd> keep</span><span><kbd>L</kbd> later</span><span><kbd>R</kbd> reject</span><span><kbd>Z</kbd> undo</span><span><kbd>Esc</kbd> done</span></div></div>`;
+  ks.forEach((k,i)=>{const box=$('#medM'+i);if(box)mount(box,m[k],true)});
 }
 function cmpFill(side){
   const p=cmpPool()[0];
@@ -804,6 +840,7 @@ function cmpJudge(side,st){
   toast(st==='final'?'Kept':st==='no'?'Rejected':'Set aside',{label:'Undo',fn:()=>{undo();view='compare';render()}});
 }
 function rCompare(){
+  if(cmp.many&&cmp.many.length>=2)return rCompareMany();
   const A=cmp.a?by()[cmp.a]:null,B=cmp.b?by()[cmp.b]:null;
   $('#body').innerHTML=`<div class="cmpwrap">
   <div class="cmpbar"><b>Compare</b><span id="cmpinfo" style="color:var(--mu);font-size:12.5px"></span><span class="sp"></span>
@@ -1352,7 +1389,7 @@ function bulk(){
   if(!sel.size||view!=='grid'){b.style.display='none';return}
   b.style.display='flex';
   b.innerHTML=`<b style="margin-right:2px">${sel.size} selected</b>
-  ${sel.size===2?`<button data-cmp2 style="color:#1f6feb">${ic('swap',14)} Compare</button>`:''}
+  ${sel.size>=2?`<button data-cmp2 style="color:#1f6feb">${ic('swap',14)} Compare ${sel.size}</button>`:''}
   <button data-selall>All</button><button data-selnone>None</button>
   ${cols().filter(c=>c.id!==cur).map(c=>`<button data-mv="${c.id}"><i style="width:9px;height:9px;border-radius:50%;background:${c.col}"></i>${esc(c.n)}</button>`).join('')}
   <button data-clr>${ic('x',14)}</button>`;
@@ -1471,11 +1508,26 @@ document.addEventListener('click',e=>{
   if(el=g('[data-kill]')){e.stopPropagation();const it=by()[el.dataset.kill];if(!it)return;
     pushHist([{key:it.key,prev:it.st}]);setSt(it,'no');sel.delete(it.key);
     bodyOnly();syncCounts();toast('Rejected '+it.file.name,{label:'Undo',fn:undo});return}
-  if(g('[data-cmp2]')){const two=[...sel];if(two.length===2)return cmpStart(two[0],two[1]);return}
+  if(g('[data-cmp2]')){const ks=[...sel];if(ks.length>=2)return cmpStartMany(ks);return}
+  if(el=g('[data-cmpmany]')){
+    const i=+el.dataset.i,k=cmp.many&&cmp.many[i],it=k?by()[k]:null;if(!it)return;
+    const st=el.dataset.cmpmany;
+    pushHist([{key:it.key,prev:it.st}]);setSt(it,st);
+    const pane=document.querySelector(`[data-pane="${i}"]`);
+    if(pane){
+      const shot=pane.querySelector('.cshot');
+      if(shot&&!shot.querySelector('.decided'))shot.insertAdjacentHTML('beforeend',`<div class="decided" style="color:${cmpStateCol[st]}">${cmpStateName[st]}</div>`);
+      const judge=pane.querySelector('.judge');if(judge)judge.remove();
+      const cap=pane.querySelector('.cap span:last-child');if(cap)cap.textContent=cmpStateName[st];
+    }
+    syncCounts();
+    toast(st==='final'?'Kept':st==='no'?'Rejected':'Set aside',{label:'Undo',fn:()=>{undo();view='compare';render()}});
+    return;
+  }
   if(el=g('[data-cmp]')){e.stopPropagation();return cmpJudge(el.dataset.side,el.dataset.cmp)}
   if(g('[data-cmpswap]')){const t=cmp.a;cmp.a=cmp.b;cmp.b=t;return rCompare()}
   if(g('[data-cmpnext]')){return cmpNextPair()}
-  if(g('[data-cmpdone]')){view=cmp.back==='compare'?'grid':cmp.back;return render()}
+  if(g('[data-cmpdone]')){cmp.many=null;view=cmp.back==='compare'?'grid':cmp.back;return render()}
   if(g('#cmppairs')){const m=by(),list=finals.map(k=>m[k]).filter(Boolean);
     if(list.length<2){toast('Add at least two photos to the final cut first');return}
     cmp.src='final';return cmpStart(list[0].key,list[1].key)}
@@ -1554,7 +1606,7 @@ document.addEventListener('keydown',e=>{
   if(e.key==='Escape'){
     if(menuEl){closeMenu();return}
     if(sheet){closeSheet();return}
-    if(view==='compare'){view=cmp.back==='compare'?'grid':cmp.back;return render()}
+    if(view==='compare'){cmp.many=null;view=cmp.back==='compare'?'grid':cmp.back;return render()}
     if(e.target.id==='q'&&search){search='';e.target.value='';const clr=$('[data-qclear]');if(clr)clr.style.display='none';const c=$('#cnt');if(c)c.textContent=cntText();bodyOnly();}
     if(e.target.blur)e.target.blur();
     return;
@@ -1575,8 +1627,8 @@ document.addEventListener('keydown',e=>{
   }
   if(e.key.toLowerCase()==='c'&&(view==='swipe'||view==='grid')){
     e.preventDefault();
-    if(view==='grid'){const two=[...sel];
-      if(two.length===2)return cmpStart(two[0],two[1]);
+    if(view==='grid'){const ks=[...sel];
+      if(ks.length>=2)return cmpStartMany(ks);
       const d=deck();
       if(d.length>=2)return cmpStart(d[0].key,d[1].key);
       return toast('Pick two photos to compare')}
