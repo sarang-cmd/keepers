@@ -109,6 +109,9 @@ kbd{border-radius:7px;padding:1px 7px;font:inherit;font-size:11px;box-shadow:var
 .cmp .judge{display:flex;gap:8px}
 .cmp .judge button{flex:1;justify-content:center;gap:6px;font-size:12.5px}
 .cmp .judge .ok{color:#12865a}.cmp .judge .bad{color:#c93a3a}
+.seg2{display:inline-flex;gap:2px;padding:3px;border-radius:14px;box-shadow:var(--dn);background:var(--bg)}
+.seg2 button{border-radius:11px;padding:5px 11px;font-size:12px;box-shadow:none;background:transparent;color:var(--mu);display:inline-flex;align-items:center;gap:6px}
+.seg2 button.on{box-shadow:var(--us);color:var(--ac);font-weight:600;background:var(--bg)}
 .cmpgrid{display:grid;gap:16px;align-items:start}
 .cmpgrid .pane{background:var(--bg);border-radius:24px;box-shadow:var(--up);padding:12px;display:flex;flex-direction:column;gap:10px;min-width:0}
 .cmpgrid .cshot{position:relative;border-radius:16px;overflow:hidden;background:#0d0e11;box-shadow:inset 0 0 0 1px #0006;height:min(44vh,400px)}
@@ -762,7 +765,7 @@ function guideSVG(){
 }
 
 /* ---------- compare two photos ---------- */
-const cmp={a:null,b:null,back:'grid',seen:new Set(),src:'new',many:null};
+const cmp={a:null,b:null,back:'grid',seen:new Set(),src:'new',many:null,mode:'grid'};
 const cmpColName=id=>((cols().find(c=>c.id===id)||{n:''}).n);
 function cmpPool(){return items.filter(i=>i.st===cmp.src&&tmatch(i)&&smatch(i)&&!cmp.seen.has(i.key))}
 function cmpStart(ka,kb){
@@ -774,6 +777,54 @@ function cmpStart(ka,kb){
 }
 const cmpStateName={final:'Final cut',later:'Save for later',no:'Rejected'};
 const cmpStateCol={final:'#7d44d6',later:'#b97800',no:'#c93a3a'};
+const cmpModeSeg=()=>`<div class="seg2"><button data-cmpmode="pairs" class="${cmp.mode==='pairs'?'on':''}">${ic('swap',14)} One on one</button><button data-cmpmode="grid" class="${cmp.mode==='grid'?'on':''}">${ic('expand',14)} All at once</button></div>`;
+function cmpInPlay(){const m=by();return (cmp.many||[]).filter(k=>m[k]&&m[k].st!=='no')}
+function cmpMulti(){
+  if(cmp.mode==='pairs')return rComparePairs();
+  return rCompareMany();
+}
+function pairPane(side,it,id){
+  return `<div class="pane" data-side="${side}" data-k="${it.key}">
+  <div class="cshot"><div class="med" id="${id}"></div>${guideSVG()}<div class="cap"><span>${esc(it.file.name)}</span><span>${esc(cmpColName(it.st))}</span></div></div>
+  <div class="judge"><button class="ok" data-cmppick="${side}">${ic('check',15)} Keep this one</button><button class="bad" data-cmplose="${side}">${ic('x',15)} Reject this one</button></div></div>`;
+}
+function rComparePairs(){
+  const left=cmpInPlay(),m=by();
+  if(left.length<2){
+    if(left.length===1){
+      const it=m[left[0]];
+      $('#body').innerHTML=`<div class="cmpwrap">
+      <div class="cmpbar"><b>Winner</b><span style="color:var(--mu);font-size:12.5px">everything else went to Rejected</span><span class="sp"></span>${cmpModeSeg()}<button data-cmpdone>${ic('check',15)} Done</button></div>
+      <div class="cmp">${pairPane('a',it,'medA')}</div>
+      <div class="hintrow"><span><kbd>Z</kbd> undo</span><span><kbd>Esc</kbd> done</span></div></div>`;
+      mount($('#medA'),it,true);
+      return;
+    }
+    return rCompareMany();
+  }
+  const A=m[left[0]],B=m[left[1]];
+  $('#body').innerHTML=`<div class="cmpwrap">
+  <div class="cmpbar"><b>Compare ${cmp.many.length}</b><span style="color:var(--mu);font-size:12.5px">${left.length} still in play, one goes each round</span><span class="sp"></span>${cmpModeSeg()}<button data-cmpdone>${ic('check',15)} Done</button></div>
+  <div class="cmp">${pairPane('a',A,'medA')}${pairPane('b',B,'medB')}</div>
+  <div class="hintrow"><span><kbd>1</kbd> keep left</span><span><kbd>2</kbd> keep right</span><span><kbd>Q</kbd> reject left</span><span><kbd>W</kbd> reject right</span><span><kbd>Z</kbd> undo</span><span><kbd>Esc</kbd> done</span></div></div>`;
+  mount($('#medA'),A,true);mount($('#medB'),B,true);
+  fitPair();
+}
+function fitPair(){
+  document.querySelectorAll('.cmp .cshot').forEach(shot=>{
+    const pane=shot.closest('.pane');if(!pane)return;
+    const pw=(pane.clientWidth||360)-24;
+    shot.style.height=Math.round(Math.min(innerHeight*.56,Math.max(180,pw/1.35)))+'px';
+  });
+}
+function cmpDecide(winKey,loseKey){
+  const m=by(),w=m[winKey],l=m[loseKey];if(!w||!l||w.key===l.key)return;
+  pushHist([{key:l.key,prev:l.st}]);
+  setSt(l,'no');
+  syncCounts();
+  toast(`${l.file.name} rejected, ${w.file.name} stays`,{label:'Undo',fn:()=>{undo();view='compare';render()}});
+  rComparePairs();
+}
 function cmpStartMany(keys){
   const m=by(),ks=keys.filter(k=>m[k]).slice(0,12);
   if(ks.length<2){toast('Pick two or more photos');return}
@@ -786,7 +837,7 @@ function rCompareMany(){
   if(ks.length<2){cmp.many=null;view=cmp.back==='compare'?'grid':cmp.back;return render()}
   const cols=ks.length<=3?ks.length:(ks.length===4?2:3);
   $('#body').innerHTML=`<div class="cmpwrap">
-  <div class="cmpbar"><b>Compare ${ks.length}</b><span style="color:var(--mu);font-size:12.5px">give each frame a home, or press Done to leave them</span><span class="sp"></span>
+  <div class="cmpbar"><b>Compare ${ks.length}</b><span style="color:var(--mu);font-size:12.5px">give each frame a home, or press Done to leave them</span><span class="sp"></span>${cmpModeSeg()}
     <button data-cmpdone>${ic('check',15)} Done</button></div>
   <div class="cmpgrid" style="grid-template-columns:repeat(${cols},minmax(0,1fr))">
     ${ks.map((k,i)=>{const it=m[k];return `<div class="pane" data-pane="${i}">
@@ -840,7 +891,7 @@ function cmpJudge(side,st){
   toast(st==='final'?'Kept':st==='no'?'Rejected':'Set aside',{label:'Undo',fn:()=>{undo();view='compare';render()}});
 }
 function rCompare(){
-  if(cmp.many&&cmp.many.length>=2)return rCompareMany();
+  if(cmp.many&&cmp.many.length>=2)return cmpMulti();
   const A=cmp.a?by()[cmp.a]:null,B=cmp.b?by()[cmp.b]:null;
   $('#body').innerHTML=`<div class="cmpwrap">
   <div class="cmpbar"><b>Compare</b><span id="cmpinfo" style="color:var(--mu);font-size:12.5px"></span><span class="sp"></span>
@@ -1509,6 +1560,17 @@ document.addEventListener('click',e=>{
     pushHist([{key:it.key,prev:it.st}]);setSt(it,'no');sel.delete(it.key);
     bodyOnly();syncCounts();toast('Rejected '+it.file.name,{label:'Undo',fn:undo});return}
   if(g('[data-cmp2]')){const ks=[...sel];if(ks.length>=2)return cmpStartMany(ks);return}
+  if(el=g('[data-cmpmode]')){cmp.mode=el.dataset.cmpmode;return cmpMulti()}
+  if(el=g('[data-cmppick]')){
+    const left=cmpInPlay();if(left.length<2)return cmpMulti();
+    const s2=el.dataset.cmppick;
+    return cmpDecide(s2==='a'?left[0]:left[1],s2==='a'?left[1]:left[0]);
+  }
+  if(el=g('[data-cmplose]')){
+    const left=cmpInPlay();if(left.length<2)return cmpMulti();
+    const s2=el.dataset.cmplose;
+    return cmpDecide(s2==='a'?left[1]:left[0],s2==='a'?left[0]:left[1]);
+  }
   if(el=g('[data-cmpmany]')){
     const i=+el.dataset.i,k=cmp.many&&cmp.many[i],it=k?by()[k]:null;if(!it)return;
     const st=el.dataset.cmpmany;
@@ -1616,6 +1678,15 @@ document.addEventListener('keydown',e=>{
   if(e.key===','&&!typing){e.preventDefault();return openSheet('settings')}
   if(!items.length||typing)return;
   if(view==='compare'){
+    if(cmp.many&&cmp.mode==='pairs'){
+      const left=cmpInPlay();
+      const pick=(win)=>{if(left.length<2)return cmpMulti();const wa=win==='a'?0:1;return cmpDecide(left[wa],left[1-wa])};
+      const low=e.key.toLowerCase();
+      if(low==='1'||low==='w'){e.preventDefault();return pick('a')}
+      if(low==='2'||low==='q'){e.preventDefault();return pick('b')}
+      if(e.key==='z'||e.key==='Backspace'){e.preventDefault();undo();return cmpMulti()}
+      return;
+    }
     const map={'1':['a','final'],'2':['b','final'],q:['a','no'],w:['b','no']};
     const hit=map[e.key.toLowerCase()];
     if(hit){e.preventDefault();return cmpJudge(hit[0],hit[1])}
