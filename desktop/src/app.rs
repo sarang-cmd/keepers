@@ -50,7 +50,8 @@ pub struct App {
     pv_cache: HashMap<(usize, u32), egui::TextureHandle>,
     pv_order: VecDeque<(usize, u32)>,
 
-    compare: Option<[Option<String>; 2]>,
+    compare: Option<Vec<Option<String>>>,
+    cmp_pairs: bool,
     sel: Vec<usize>,
     undo: Vec<Vec<(usize, String)>>,
 
@@ -117,6 +118,7 @@ impl App {
             pv_cache: HashMap::new(),
             pv_order: VecDeque::new(),
             compare: None,
+            cmp_pairs: false,
             sel: Vec::new(),
             undo: Vec::new(),
             settings_open: false,
@@ -469,11 +471,11 @@ impl App {
 
     fn start_compare(&mut self) {
         if self.sel.len() >= 2 {
-            self.compare = Some([None, None]);
+            self.compare = Some(vec![None; self.sel.len()]);
             self.pv_tex = None;
             self.pv_idx = None;
         } else {
-            self.toast("Pick two photos in the grid first");
+            self.toast("Pick two or more photos, then Compare");
         }
     }
 
@@ -996,7 +998,7 @@ impl App {
                 .frame(false),
         );
 
-        if !self.sel.is_empty() {
+        if self.sel.len() >= 2 {
             let cmp = Rect::from_min_size(
                 Pos2::new(seg.right() + 10.0, cy - 20.0),
                 Vec2::new(128.0, 40.0),
@@ -1343,8 +1345,10 @@ impl App {
                                     toggle = Some(idx);
                                 }
                             }
-                            if resp.clicked() {
+                            if resp.double_clicked() {
                                 clicked = Some(idx);
+                            } else if resp.clicked() {
+                                toggle = Some(idx);
                             }
                         }
                     });
@@ -1362,9 +1366,6 @@ impl App {
                 self.sel.retain(|x| *x != i);
             } else {
                 self.sel.push(i);
-                if self.sel.len() > 2 {
-                    self.sel.remove(0);
-                }
             }
         }
         if let Some(i) = clicked {
@@ -1375,108 +1376,159 @@ impl App {
     }
 
     fn compare_view(&mut self, ui: &mut egui::Ui, p: &Pal) {
-        if self.compare.is_none() {
+        let Some(mut decisions) = self.compare.clone() else {
+            return;
+        };
+        let sel = self.sel.clone();
+        let n = sel.len().min(decisions.len());
+        if n < 2 {
+            self.compare = None;
             return;
         }
+        decisions.truncate(n);
         let pad = 34.0;
-        let sel = self.sel.clone();
-        let mut decisions = self.compare.clone().unwrap_or([None, None]);
+        let top = ui.cursor().min;
+        let mut close = false;
         ui.horizontal(|ui| {
             ui.add_space(pad);
             ui.label(
-                egui::RichText::new("Compare")
+                egui::RichText::new(format!("Compare {}", n))
                     .font(theme::semibold(24.0))
                     .color(p.tx),
+            );
+            ui.add_space(12.0);
+            let hint = if self.cmp_pairs {
+                "two frames at a time, the loser goes to Rejected".to_string()
+            } else {
+                "give each frame a home, then close".to_string()
+            };
+            ui.label(
+                egui::RichText::new(hint)
+                    .font(theme::regular(12.5))
+                    .color(p.mu),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(pad);
                 if theme::button(ui, p, "Close", false).clicked() {
-                    self.compare = None;
-                    self.sel.clear();
+                    close = true;
+                }
+                ui.add_space(10.0);
+                let pairs = self.cmp_pairs;
+                if theme::pill(ui, p, "All at once", !pairs).clicked() {
+                    self.cmp_pairs = false;
+                }
+                ui.add_space(4.0);
+                if theme::pill(ui, p, "One on one", pairs).clicked() {
+                    self.cmp_pairs = true;
                 }
             });
         });
-        ui.add_space(16.0);
-        let avail = ui.available_size();
-        let pane_w = ((avail.x - pad * 2.0 - 18.0) / 2.0).min(540.0);
-        let shot_h = (ui.ctx().screen_rect().height() * 0.56).min(540.0);
-        ui.horizontal(|ui| {
-            ui.add_space(((avail.x - (pane_w * 2.0 + 18.0)) / 2.0).max(pad - 20.0));
-            for slot in 0..2 {
-                let idx = *sel.get(slot).unwrap_or(&usize::MAX);
-                let (rect, _) = ui.allocate_exact_size(
-                    Vec2::new(pane_w, shot_h + 78.0),
-                    Sense::hover(),
+        if close {
+            self.compare = None;
+            self.sel.clear();
+            return;
+        }
+        ui.add_space(14.0);
+        if self.cmp_pairs {
+            self.compare_pair_body(ui, p);
+            return;
+        }
+
+        let cols = if n <= 3 { n } else if n == 4 { 2 } else { 3 };
+        let rows = (n + cols - 1) / cols;
+        let gap = 16.0;
+        let space = ui.available_size();
+        let grid_w = (space.x - pad * 2.0).max(200.0);
+        let pw = ((grid_w - gap * (cols - 1) as f32) / cols as f32).max(150.0);
+        let grid_h = (space.y - 4.0).max(220.0);
+        let ph = ((grid_h - gap * (rows - 1) as f32) / rows as f32).max(168.0);
+        let origin = Pos2::new(top.x + pad, ui.cursor().min.y);
+        let sfill = theme::mix(p.bg, p.hi, if p.dark { 0.62 } else { 0.8 });
+        let uv_full = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        let mut decided_all = true;
+        let mut pending: Option<(usize, &'static str)> = None;
+
+        for i in 0..n {
+            let idx = sel[i];
+            let r = i / cols;
+            let c = i % cols;
+            let in_row = (n - r * cols).min(cols);
+            let row_w = pw * in_row as f32 + gap * (in_row.saturating_sub(1)) as f32;
+            let row_off = ((grid_w - row_w) / 2.0).max(0.0);
+            let pos = Pos2::new(
+                origin.x + row_off + c as f32 * (pw + gap),
+                origin.y + r as f32 * (ph + gap),
+            );
+            let pane = Rect::from_min_size(pos, Vec2::new(pw, ph));
+            let painter = ui.painter();
+            theme::surface(p, painter, pane, 22.0, if p.dark { 0.62 } else { 0.8 });
+            let btn_h = 34.0;
+            let shot = Rect::from_min_max(
+                pane.min + Vec2::splat(10.0),
+                Pos2::new(pane.right() - 10.0, pane.bottom() - 18.0 - btn_h),
+            );
+            painter.rect_filled(shot, egui::Rounding::same(16.0), p.media);
+            if let Some(t) = self.tex.get(&idx) {
+                let clip = painter.with_clip_rect(shot);
+                clip.image(t.id(), cover_rect(shot, t.size_vec2()), uv_full, Color32::WHITE);
+                theme::round_mask(&clip, shot, 16.0, sfill);
+            }
+            if self.tex.get(&idx).is_none() {
+                painter.text(
+                    shot.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "Decoding",
+                    theme::regular(12.0),
+                    Color32::from_rgb(0x9a, 0xa3, 0xb4),
                 );
-                let painter = ui.painter();
-                theme::raised(p, painter, rect, 26.0, true);
-                painter.rect_filled(rect, egui::Rounding::same(26.0), p.bg);
-                let shot = Rect::from_min_size(
-                    rect.min + Vec2::splat(12.0),
-                    Vec2::new(rect.width() - 24.0, shot_h - 12.0 * 2.0),
-                );
-                painter.rect_filled(shot, egui::Rounding::same(18.0), p.media);
-                if idx != usize::MAX {
-                    if let Some(t) = self.tex.get(&idx) {
-                        let clip = ui.painter().with_clip_rect(shot);
-                        clip.image(
-                            t.id(),
-                            cover_rect(shot, t.size_vec2()),
-                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                            Color32::WHITE,
-                        );
-                        theme::round_mask(&clip, shot, 18.0, p.bg);
-                    }
-                    let cap = Rect::from_min_size(
-                        Pos2::new(shot.left(), shot.bottom() - 44.0),
-                        Vec2::new(shot.width(), 44.0),
+            }
+            // name strip
+            let cap = Rect::from_min_size(
+                Pos2::new(shot.left(), shot.bottom() - 34.0),
+                Vec2::new(shot.width(), 34.0),
+            );
+            let mut mesh = egui::Mesh::default();
+            mesh.colored_vertex(cap.left_top(), Color32::from_rgba_unmultiplied(0, 0, 0, 0));
+            mesh.colored_vertex(cap.right_top(), Color32::from_rgba_unmultiplied(0, 0, 0, 0));
+            mesh.colored_vertex(cap.right_bottom(), Color32::from_rgba_unmultiplied(0, 0, 0, 205));
+            mesh.colored_vertex(cap.left_bottom(), Color32::from_rgba_unmultiplied(0, 0, 0, 205));
+            mesh.add_triangle(0, 1, 2);
+            mesh.add_triangle(0, 2, 3);
+            painter.with_clip_rect(shot).add(egui::Shape::mesh(mesh));
+            painter.with_clip_rect(shot).text(
+                Pos2::new(shot.left() + 10.0, shot.bottom() - 12.0),
+                egui::Align2::LEFT_CENTER,
+                &self.photos[idx].name,
+                theme::regular(11.5),
+                Color32::WHITE,
+            );
+            painter.with_clip_rect(shot).text(
+                Pos2::new(shot.right() - 10.0, shot.bottom() - 12.0),
+                egui::Align2::RIGHT_CENTER,
+                format!("{}", i + 1),
+                theme::regular(11.5),
+                Color32::from_rgba_unmultiplied(255, 255, 255, 190),
+            );
+
+            match &decisions[i] {
+                Some(choice) => {
+                    painter.rect_filled(
+                        shot,
+                        egui::Rounding::same(16.0),
+                        Color32::from_rgba_unmultiplied(0, 0, 0, 165),
                     );
-                    let mut mesh = egui::Mesh::default();
-                    mesh.colored_vertex(
-                        cap.left_top(),
-                        Color32::from_rgba_unmultiplied(0, 0, 0, 0),
+                    painter.text(
+                        shot.center(),
+                        egui::Align2::CENTER_CENTER,
+                        choice,
+                        theme::semibold(if pw < 220.0 { 15.0 } else { 18.0 }),
+                        coll_color(choice, p.dark),
                     );
-                    mesh.colored_vertex(
-                        cap.right_top(),
-                        Color32::from_rgba_unmultiplied(0, 0, 0, 0),
-                    );
-                    mesh.colored_vertex(
-                        cap.right_bottom(),
-                        Color32::from_rgba_unmultiplied(0, 0, 0, 200),
-                    );
-                    mesh.colored_vertex(
-                        cap.left_bottom(),
-                        Color32::from_rgba_unmultiplied(0, 0, 0, 200),
-                    );
-                    mesh.add_triangle(0, 1, 2);
-                    mesh.add_triangle(0, 2, 3);
-                    ui.painter().with_clip_rect(shot).add(egui::Shape::mesh(mesh));
-                    ui.painter().text(
-                        Pos2::new(shot.left() + 14.0, shot.bottom() - 16.0),
-                        egui::Align2::LEFT_CENTER,
-                        self.photos[idx].name.clone(),
-                        theme::regular(12.0),
-                        Color32::WHITE,
-                    );
-                    if let Some(choice) = &decisions[slot] {
-                        ui.painter().rect_filled(
-                            shot,
-                            egui::Rounding::same(18.0),
-                            Color32::from_rgba_unmultiplied(0, 0, 0, 150),
-                        );
-                        ui.painter().text(
-                            shot.center(),
-                            egui::Align2::CENTER_CENTER,
-                            choice,
-                            theme::semibold(20.0),
-                            coll_color(choice, p.dark),
-                        );
-                    }
                 }
-                if decisions[slot].is_none() && idx != usize::MAX {
-                    let by = shot.bottom() + 16.0;
+                None => {
+                    decided_all = false;
                     let bw = (shot.width() - 16.0) / 3.0;
-                    let mut chosen: Option<&'static str> = None;
+                    let by = pane.bottom() - 10.0 - btn_h;
                     for (k, (label, coll, color)) in [
                         ("Keep", CANDIDATES, p.ok),
                         ("Later", LATER, p.ac),
@@ -1487,11 +1539,19 @@ impl App {
                     {
                         let b = Rect::from_min_size(
                             Pos2::new(shot.left() + k as f32 * (bw + 8.0), by),
-                            Vec2::new(bw, 40.0),
+                            Vec2::new(bw, btn_h),
                         );
-                        let r = ui.interact(b, ui.id().with(("cmp", slot, k)), Sense::click());
-                        theme::raised(p, ui.painter(), b, 12.0, false);
-                        ui.painter().rect_filled(b, egui::Rounding::same(12.0), p.bg);
+                        let res = ui.interact(b, ui.id().with(("cmp", i, k)), Sense::click());
+                        theme::raised(p, ui.painter(), b, 11.0, false);
+                        ui.painter().rect_filled(
+                            b,
+                            egui::Rounding::same(11.0),
+                            if res.hovered() {
+                                theme::mix(p.bg, *color, 0.16)
+                            } else {
+                                p.bg
+                            },
+                        );
                         ui.painter().text(
                             b.center(),
                             egui::Align2::CENTER_CENTER,
@@ -1499,21 +1559,189 @@ impl App {
                             theme::regular(12.5),
                             *color,
                         );
-                        if r.clicked() {
-                            chosen = Some(coll);
-                        }
-                    }
-                    if let Some(coll) = chosen {
-                        self.move_to(idx, coll);
-                        decisions[slot] = Some(coll.to_string());
-                        if let Some(c) = self.compare.as_mut() {
-                            c[slot] = Some(coll.to_string());
+                        if res.clicked() {
+                            pending = Some((i, coll));
                         }
                     }
                 }
             }
-        });
-        if decisions.iter().all(|d| d.is_some()) {
+        }
+        ui.allocate_space(Vec2::new(
+            space.x,
+            rows as f32 * ph + gap * (rows.saturating_sub(1)) as f32,
+        ));
+
+        if let Some((i, coll)) = pending {
+            let idx = sel[i];
+            self.move_to(idx, coll);
+            decisions[i] = Some(coll.to_string());
+            if let Some(c) = self.compare.as_mut() {
+                if i < c.len() {
+                    c[i] = Some(coll.to_string());
+                }
+            }
+        }
+        if decided_all && pending.is_none() {
+            self.compare = None;
+            self.sel.clear();
+            self.toast(format!("Compared {} photos", n));
+        }
+    }
+
+    fn compare_pair_body(&mut self, ui: &mut egui::Ui, p: &Pal) {
+        let in_play: Vec<usize> = self
+            .sel
+            .iter()
+            .copied()
+            .filter(|i| *i < self.assign.len() && self.assign[*i] != REJECTED)
+            .collect();
+        let pad = 34.0;
+        let space = ui.available_size();
+        let top = ui.cursor().min;
+        let sfill = theme::mix(p.bg, p.hi, if p.dark { 0.62 } else { 0.8 });
+        let uv_full = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        let mut act: Option<(usize, usize)> = None;
+        let mut done = false;
+
+        let draw = |ui: &mut egui::Ui,
+                    pane: Rect,
+                    idx: usize,
+                    tex: Option<&egui::TextureHandle>,
+                    p: &Pal,
+                    sfill: Color32| {
+            let painter = ui.painter();
+            theme::surface(p, painter, pane, 24.0, if p.dark { 0.62 } else { 0.8 });
+            let shot = pane.shrink(12.0);
+            painter.rect_filled(shot, egui::Rounding::same(18.0), p.media);
+            if let Some(t) = tex {
+                let clip = painter.with_clip_rect(shot);
+                clip.image(
+                    t.id(),
+                    cover_rect(shot, t.size_vec2()),
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+                theme::round_mask(&clip, shot, 18.0, sfill);
+            }
+            let cap = Rect::from_min_size(
+                Pos2::new(shot.left(), shot.bottom() - 40.0),
+                Vec2::new(shot.width(), 40.0),
+            );
+            let mut mesh = egui::Mesh::default();
+            mesh.colored_vertex(cap.left_top(), Color32::from_rgba_unmultiplied(0, 0, 0, 0));
+            mesh.colored_vertex(cap.right_top(), Color32::from_rgba_unmultiplied(0, 0, 0, 0));
+            mesh.colored_vertex(
+                cap.right_bottom(),
+                Color32::from_rgba_unmultiplied(0, 0, 0, 210),
+            );
+            mesh.colored_vertex(
+                cap.left_bottom(),
+                Color32::from_rgba_unmultiplied(0, 0, 0, 210),
+            );
+            mesh.add_triangle(0, 1, 2);
+            mesh.add_triangle(0, 2, 3);
+            painter.with_clip_rect(shot).add(egui::Shape::mesh(mesh));
+            let _ = uv_full;
+        };
+
+        if in_play.len() < 2 {
+            let pw = (space.x - pad * 2.0).min(680.0);
+            let ph = (space.y - 96.0).clamp(200.0, 520.0);
+            let pane = Rect::from_min_size(
+                Pos2::new(top.x + (space.x - pw) / 2.0, top.y),
+                Vec2::new(pw, ph),
+            );
+            let tex = in_play.first().and_then(|i| self.tex.get(i)).cloned();
+            draw(ui, pane, in_play.first().copied().unwrap_or(0), tex.as_ref(), p, sfill);
+            if let Some(i) = in_play.first() {
+                ui.painter().text(
+                    Pos2::new(pane.center().x, pane.top() + 26.0),
+                    egui::Align2::CENTER_CENTER,
+                    format!("{} stays", self.photos[*i].name),
+                    theme::semibold(20.0),
+                    p.tx,
+                );
+            }
+            let d = Rect::from_center_size(
+                Pos2::new(pane.center().x, pane.bottom() + 34.0),
+                Vec2::new(140.0, 44.0),
+            );
+            if theme::button_rect(ui, p, d, "Done", None, theme::semibold(13.5)).clicked() {
+                done = true;
+            }
+            ui.allocate_space(Vec2::new(space.x, ph + 76.0));
+        } else {
+            let gap = 18.0;
+            let pw = ((space.x - pad * 2.0 - gap) / 2.0).max(200.0);
+            let btn_h = 44.0;
+            let ph = (space.y - btn_h - 30.0).clamp(220.0, 620.0);
+            let x0 = top.x + (space.x - (pw * 2.0 + gap)) / 2.0;
+            for (k, idx) in [in_play[0], in_play[1]].iter().enumerate() {
+                let px = x0 + k as f32 * (pw + gap);
+                let pane = Rect::from_min_size(Pos2::new(px, top.y), Vec2::new(pw, ph));
+                let tex = self.tex.get(idx).cloned();
+                draw(ui, pane, *idx, tex.as_ref(), p, sfill);
+                let name = self.photos[*idx].name.clone();
+                ui.painter().with_clip_rect(pane).text(
+                    Pos2::new(pane.left() + 28.0, pane.bottom() - 24.0),
+                    egui::Align2::LEFT_CENTER,
+                    name,
+                    theme::regular(12.5),
+                    Color32::WHITE,
+                );
+                let bw = (pw - 24.0 - 10.0) / 2.0;
+                let by = pane.bottom() + 12.0;
+                let keep = Rect::from_min_size(Pos2::new(px, by), Vec2::new(bw, btn_h));
+                let drop_ = Rect::from_min_size(
+                    Pos2::new(px + bw + 10.0, by),
+                    Vec2::new(bw, btn_h),
+                );
+                let kr = ui.interact(keep, ui.id().with(("pairkeep", k)), Sense::click());
+                theme::raised(p, ui.painter(), keep, 13.0, false);
+                ui.painter().rect_filled(
+                    keep,
+                    egui::Rounding::same(13.0),
+                    theme::mix(p.bg, p.ok, if kr.hovered() { 0.18 } else { 0.0 }),
+                );
+                ui.painter().text(
+                    keep.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "Keep this one",
+                    theme::semibold(13.0),
+                    p.ok,
+                );
+                if kr.clicked() {
+                    act = Some((in_play[k], in_play[1 - k]));
+                }
+                let dr = ui.interact(drop_, ui.id().with(("pairdrop", k)), Sense::click());
+                theme::raised(p, ui.painter(), drop_, 13.0, false);
+                ui.painter().rect_filled(
+                    drop_,
+                    egui::Rounding::same(13.0),
+                    theme::mix(p.bg, p.bad, if dr.hovered() { 0.18 } else { 0.0 }),
+                );
+                ui.painter().text(
+                    drop_.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "Reject this one",
+                    theme::semibold(13.0),
+                    p.bad,
+                );
+                if dr.clicked() {
+                    act = Some((in_play[1 - k], in_play[k]));
+                }
+            }
+            ui.allocate_space(Vec2::new(space.x, ph + btn_h + 20.0));
+        }
+
+        let _ = pad;
+        if let Some((win, lose)) = act {
+            self.move_to(lose, REJECTED);
+            let wname = self.photos[win].name.clone();
+            let lname = self.photos[lose].name.clone();
+            self.toast(format!("{} stays, {} rejected", wname, lname));
+        }
+        if done {
             self.compare = None;
             self.sel.clear();
         }
@@ -2206,6 +2434,11 @@ mod tests {
         shot.pump(&mut app, &ctx, 3, 10);
         shot.save(&out.join("compare.png"));
 
+        app.cmp_pairs = true;
+        shot.pump(&mut app, &ctx, 3, 10);
+        shot.save(&out.join("compare-pairs.png"));
+
+        app.cmp_pairs = false;
         app.compare = None;
         app.settings_open = true;
         shot.pump(&mut app, &ctx, 4, 10);

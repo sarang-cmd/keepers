@@ -32,7 +32,7 @@ borders. Everything is vector drawn at the display scale, so it stays sharp on h
 - Swipe view with a card sized from the photo, rule of thirds, golden ratio, cross and
   diagonal guides.
 - Collections: Inbox, Candidates, Save for later, Final cut, Rejected, plus your own.
-- Grid view with quick reject on hover and a two photo compare.
+- Grid view with quick reject on hover, and a compare view for any number of picks: all at once in a grid, or one pair at a time where the loser goes to Rejected.
 - Search, a photos only or videos only filter, and keyboard sorting.
 - Every decision is saved as you go and can be exported to `keepers-sortmap.json` next to
   the photos, then restored on another machine.
