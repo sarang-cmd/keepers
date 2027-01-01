@@ -415,6 +415,12 @@ async function idbGet(store,key){await openDB();if(!DB)return null;
 async function idbPut(store,key,val){await openDB();if(!DB)return false;
   return new Promise(ok=>{try{const q=DB.transaction(store,'readwrite').objectStore(store).put(val,key);
     q.onsuccess=()=>ok(true);q.onerror=()=>ok(false)}catch(e){ok(false)}})}
+async function idbGetMany(store,keys){await openDB();const out=new Map();if(!DB||!keys.length)return out;
+  return new Promise(ok=>{try{
+    const tx=DB.transaction(store),os=tx.objectStore(store);
+    keys.forEach(k=>{const q=os.get(k);q.onsuccess=()=>{if(q.result)out.set(k,q.result)}});
+    tx.oncomplete=()=>ok(out);tx.onerror=()=>ok(out);tx.onabort=()=>ok(out);
+  }catch(e){ok(out)}})}
 async function idbClear(store){await openDB();if(!DB)return false;
   return new Promise(ok=>{try{const q=DB.transaction(store,'readwrite').objectStore(store).clear();
     q.onsuccess=()=>ok(true);q.onerror=()=>ok(false)}catch(e){ok(false)}})}
@@ -436,13 +442,17 @@ const slot=()=>(q<poolN())?(q++,Promise.resolve()):new Promise(r=>waiters.push(r
 const free=()=>{const w=waiters.shift();w?w():q--};
 const previewEdge=()=>+S.set.q>0?+S.set.q:8192;
 
-/* object URLs, kept in a bounded pool so nothing leaks */
+/* object URLs, kept in a bounded least-recently-used pool so nothing leaks */
 const objUrls=new Map(),objOrder=[];
+function objTouch(key){const i=objOrder.indexOf(key);if(i>=0&&i!==objOrder.length-1){objOrder.splice(i,1);objOrder.push(key)}}
 function objUrl(key,blob,force){
-  if(!force){const hit=objUrls.get(key);if(hit)return hit}
+  if(!force){const hit=objUrls.get(key);if(hit){objTouch(key);return hit}}
+  const prev=objUrls.get(key);
+  if(prev)URL.revokeObjectURL(prev);
+  for(let i=objOrder.length-1;i>=0;i--)if(objOrder[i]===key)objOrder.splice(i,1);
   const u=URL.createObjectURL(blob);
   objUrls.set(key,u);objOrder.push(key);
-  while(objOrder.length>400){const k=objOrder.shift();const old=objUrls.get(k);if(old&&k!==key){URL.revokeObjectURL(old);objUrls.delete(k)}}
+  while(objOrder.length>400){const k=objOrder.shift();const old=objUrls.get(k);if(old){URL.revokeObjectURL(old);objUrls.delete(k)}}
   return u;
 }
 
@@ -624,8 +634,9 @@ async function heifBitmap(it,maxEdge){
 async function paint(it,maxEdge,tileSpec){
   const size=await heifSize(it.file);
   const tileOnly=!!(tileSpec&&tileSpec.tileOnly);
+  const wantTile=!!(tileSpec&&(tileSpec.cacheTile||tileSpec.tileOnly));
   try{
-    const r=await workerDecode(it.file,{maxEdge,tileEdge:tileSpec?THUMB:0,tileQ:tileSpec?tileQuality():0,w:size?size.w:0,h:size?size.h:0,tileOnly});
+    const r=await workerDecode(it.file,{maxEdge,tileEdge:wantTile?THUMB:0,tileQ:wantTile?tileQuality():0,w:size?size.w:0,h:size?size.h:0,tileOnly});
     stats.worker++;
     if(!it.dims)it.dims={w:r.width,h:r.height};
     if(tileOnly)return {canvas:null,tile:r.tile||null,thread:'worker',width:r.width,height:r.height};
@@ -648,6 +659,8 @@ async function paint(it,maxEdge,tileSpec){
 const tileQuality=()=>Math.min(.95,Math.max(.5,+S.set.tq||.82));
 
 /* ---------- tile cache (small, optional) ---------- */
+// still images get a small cached tile too; GIFs keep animating and videos stay untouched
+const canTile=it=>!!it&&!it.vid&&it.ext!=='gif';
 let tileIdx=null;
 async function loadIdx(){
   if(tileIdx)return tileIdx;
@@ -677,6 +690,15 @@ async function tileUrl(it){
   const hit=objUrls.get(it.key+'|tile');if(hit)return hit;
   const rec=await idbGet('tiles',it.key);
   return rec&&rec.blob?objUrl(it.key+'|tile',rec.blob):null;
+}
+// read all missing tiles for a screenful in one IndexedDB transaction
+async function prefetchTileUrls(its){
+  if(!S.set.pcache)return;
+  const need=[];
+  for(const it of its){if(!canTile(it)||!it)continue;if(objUrls.get(it.key+'|tile'))continue;need.push(it.key)}
+  if(!need.length)return;
+  const got=await idbGetMany('tiles',need);
+  for(const [k,rec] of got)if(rec&&rec.blob&&!objUrls.get(k+'|tile'))objUrl(k+'|tile',rec.blob);
 }
 async function saveTile(it,canvas){
   if(!S.set.pcache||!DB)return null;
@@ -711,6 +733,7 @@ async function saveTileBlob(it,blob){
 async function clearPreviewCache(){
   await idbClear('tiles');tileIdx=null;
   [...objUrls.keys()].forEach(k=>{if(k.endsWith('|tile')){URL.revokeObjectURL(objUrls.get(k));objUrls.delete(k)}});
+  for(let i=objOrder.length-1;i>=0;i--)if(objOrder[i].endsWith('|tile'))objOrder.splice(i,1);
   items.forEach(i=>i.prefetching=null);
   toast('Cached tiles cleared');render();
 }
@@ -939,23 +962,45 @@ function mount(box,it,full){
     if(!alive())return;
     if(heif&&!it.dims)heifSize(it.file).then(s=>{if(s&&alive())dims(s.w,s.h)});
     if(!heif){
-      const im=new Image();im.decoding='async';im.draggable=false;
-      im.onload=()=>dims(im.naturalWidth,im.naturalHeight);
-      im.onerror=()=>{ // mislabelled file? give libheif one shot
-        if(!alive())return;
-        sniffHeif(it.file).then(h=>{if(!alive())return;h?start():fail('This image format is not readable here.')});
+      const showSrc=()=>{
+        const im=new Image();im.decoding='async';im.draggable=false;
+        im.onload=()=>dims(im.naturalWidth,im.naturalHeight);
+        im.onerror=()=>{ // mislabelled file? give libheif one shot
+          if(!alive())return;
+          sniffHeif(it.file).then(h=>{if(!alive())return;h?start():fail('This image format is not readable here.')});
+        };
+        im.src=objUrl(it.key+'|src',it.file);
+        put(im);
       };
-      im.src=objUrl(it.key+'|src',it.file);
-      put(im);
-      return;
+      if(full){
+        showSrc();
+        if(S.set.pcache&&DB&&canTile(it))prefetchTile(it).catch(()=>{});
+        return;
+      }
+      if(S.set.pcache&&DB&&canTile(it)){startStill(showSrc);return}
+      showSrc();return;
     }
     start();
   }).catch(e=>fail(why(e)));
+
+  // grid tile first for every still image; the original is only decoded when no tile exists yet
+  async function startStill(showSrc){
+    const cached=await tileUrl(it);
+    if(!alive())return;
+    if(cached){
+      const im=new Image();im.src=cached;im.draggable=false;
+      im.onload=()=>dims(im.naturalWidth,im.naturalHeight);
+      put(im);return;
+    }
+    showSrc();
+    prefetchTile(it).catch(()=>{});          // build the tile off the critical path
+  }
 
   async function start(){
     const edge=full?previewEdge():THUMB;
     const cached=await tileUrl(it);
     if(!alive())return;
+    const hadTile=!!cached;
     if(cached){
       const im=new Image();im.src=cached;im.draggable=false;
       im.onload=()=>dims(im.naturalWidth,im.naturalHeight);
@@ -967,7 +1012,7 @@ function mount(box,it,full){
     try{
       await slot();
       fgBusy++;
-      let res;try{res=await paint(it,edge,{cacheTile:true})}finally{fgBusy--;free()}
+      let res;try{res=await paint(it,edge,{cacheTile:!hadTile})}finally{fgBusy--;free()}
       if(!alive())return;
       const c=res.canvas;
       it.err=null;it.painted=true;
@@ -975,8 +1020,10 @@ function mount(box,it,full){
       firstPaintDone=true;
       dims(c.width,c.height);                 // card is already the right shape when the pixels land
       put(c);
-      // refresh the small tile for next time, and (in grids) swap the canvas for the
-      // cheap cached image so a long scroll doesn't keep dozens of canvases alive
+      // a cached tile is never rebuilt on swipe: no re-encode, no rewrite
+      if(hadTile)return;
+      // first visit: save the small tile for next time, and (in grids) swap the canvas for
+      // the cheap cached image so a long scroll doesn't keep dozens of canvases alive
       const keep=res.tile?saveTileBlob(it,res.tile):saveTile(it,c);
       keep.then(u=>{
         if(u&&!full&&alive()){const im=new Image();im.src=u;im.draggable=false;put(im)}
@@ -1028,11 +1075,8 @@ async function precacheAll(){
       while(fgBusy>0&&!pc.cancel)await sleep(40);
       if(pc.cancel)return;
       try{
-        if(await isHeif(it)){
-          if(await tileUrl(it)){pc.ok++}
-          else if(await prefetchTile(it)){pc.ok++}
-          else{pc.fail++}
-        }
+        if(await prefetchTile(it)){pc.ok++}
+        else{pc.fail++}
       }catch(e){pc.fail++}
       pc.done++;pcUI();
     }
@@ -1044,16 +1088,41 @@ async function precacheAll(){
   else toast('Cached '+pc.ok+' of '+pc.total+' photos for offline use');
 }
 function stopPrecache(){pc.cancel=true}
+// browser-decodable still images build their tile from a normal Image. One at a
+// time, so a few large photos never stack up full-size bitmaps in memory.
+let imgTileChain=Promise.resolve();
+function tileFromImage(it){
+  const job=imgTileChain.then(()=>new Promise(res=>{
+    const im=new Image();im.decoding='async';
+    const done=v=>{im.onload=im.onerror=null;res(v)};
+    im.onload=async()=>{
+      try{
+        const w=im.naturalWidth,h=im.naturalHeight;
+        if(!w||!h)return done(null);
+        const k=Math.min(1,THUMB/Math.max(w,h));
+        const c=document.createElement('canvas');
+        c.width=Math.max(1,Math.round(w*k));c.height=Math.max(1,Math.round(h*k));
+        const g=c.getContext('2d');g.imageSmoothingQuality='high';
+        g.drawImage(im,0,0,c.width,c.height);
+        done(await saveTile(it,c));
+      }catch(e){done(null)}
+    };
+    im.onerror=()=>done(null);
+    im.src=objUrl(it.key+'|src',it.file);
+  }));
+  imgTileChain=job.catch(()=>null);
+  return job;
+}
 // decode one tile in the background. Returns a tile URL, or null on failure.
 // Concurrent callers share the same promise, so a tile never decodes twice.
 async function prefetchTile(it){
-  if(!S.set.pcache||it.vid)return null;
+  if(!S.set.pcache||!canTile(it))return null;
   const have=await tileUrl(it);
   if(have)return have;
   if(it.prefetching)return it.prefetching;
   it.prefetching=(async()=>{
     try{
-      if(!(await isHeif(it)))return null;
+      if(!(await isHeif(it)))return await tileFromImage(it);
       let res;try{res=await paint(it,THUMB,{cacheTile:true,tileOnly:true})}finally{}
       if(!res)return null;
       return res.tile?saveTileBlob(it,res.tile):saveTile(it,res.canvas);
@@ -1376,8 +1445,9 @@ function rGrid(){
   $('#body').innerHTML='<div id="g" class="vgrid"></div>';
   layoutGrid();
 }
-let vRetry=0;
-function layoutGrid(){
+let vRetry=0,gridTok=0;
+async function layoutGrid(){
+  const tok=++gridTok;
   const g=$('#g');if(!g||!vlist.length)return;
   const W=g.clientWidth||$('#body').clientWidth;
   if(!W){if(vRetry++<20)requestAnimationFrame(layoutGrid);return}
@@ -1402,9 +1472,12 @@ function layoutGrid(){
   const end=Math.min(vlist.length,Math.max(rowB*cols,start+cols*3));
   vgeom={cols,cw,rowH,gap:GRID_GAP};
   for(const [i,el] of [...vcells]) if(i<start||i>=end||!el.isConnected){el.remove();vcells.delete(i)}
-  for(let i=start;i<end;i++){
+  const fresh=[];
+  for(let i=start;i<end;i++){if(vcells.has(i))continue;const it=vlist[i];if(it)fresh.push([i,it])}
+  // one IndexedDB transaction for the whole new screenful of tiles
+  if(fresh.length){await prefetchTileUrls(fresh.map(x=>x[1]));if(tok!==gridTok||!$('#g'))return}
+  for(const [i,it] of fresh){
     if(vcells.has(i))continue;
-    const it=vlist[i];if(!it)continue;
     const r=Math.floor(i/cols),c=i%cols;
     const el=document.createElement('div');
     el.className='cell vcell'+(sel.has(it.key)?' sel':'');
@@ -1480,7 +1553,7 @@ function renderSheet(){
   </div>
 
   <div class="sec"><h4>Offline cache</h4>
-    <div class="row"><div class="lab"><b>Pre-cache on open</b><small>Reads every HEIC once after you pick a folder and stores one small tile per photo. Slower start, instant grids later, fully offline.</small></div>
+    <div class="row"><div class="lab"><b>Pre-cache on open</b><small>Reads every photo once after you pick a folder and stores one small tile per photo. Slower start, instant grids later, fully offline.</small></div>
       <div class="end"><button class="sw" data-toggle="precache" aria-pressed="${S.set.precache?'true':'false'}"></button></div></div>
     <div class="row"><div class="lab"><b>Keep cached tiles</b><small>Stores one small tile per photo so grids come back instantly and work offline. Viewing itself never converts anything.</small></div>
       <div class="end"><button class="sw" data-toggle="pcache" aria-pressed="${S.set.pcache?'true':'false'}"></button></div></div>
