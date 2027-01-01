@@ -124,6 +124,12 @@ kbd{border-radius:7px;padding:1px 7px;font:inherit;font-size:11px;box-shadow:var
 .cmpgrid .decided{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;background:#000a;font-weight:700;font-size:15px;letter-spacing:-.02em;text-shadow:0 1px 3px #000}
 @media(max-width:820px){.cmpgrid{grid-template-columns:1fr!important}}
 .cmp .slotempty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:22px;color:#8b93a7;font-size:13px;line-height:1.5}
+/* final cut compare mode */
+.two.fincmp{grid-template-columns:1fr}
+.fcmp .cshot{height:min(46vh,440px)}
+.fcmp .cmpbar{gap:8px}
+.fcmp .cmpbar button{padding:8px 11px}
+.fcmp .cmpbar button:disabled{opacity:.45;cursor:default}
 .hintrow{display:flex;gap:14px;flex-wrap:wrap;justify-content:center;color:var(--mu);font-size:12px;margin-top:16px}
 .num{position:absolute;top:14px;left:14px;background:var(--bg);box-shadow:var(--us);color:var(--ac);border-radius:12px;padding:0 9px;font-weight:700;font-size:13px;z-index:1}
 .ord{position:absolute;left:14px;right:14px;bottom:14px;display:flex;justify-content:space-between}.ord button{padding:5px 7px;border-radius:10px}
@@ -789,6 +795,7 @@ function guideSVG(){
 
 /* ---------- compare two photos ---------- */
 const cmp={a:null,b:null,back:'grid',seen:new Set(),src:'new',many:null,mode:'grid'};
+const fcmp={on:false,pos:0,flip:false};
 const cmpColName=id=>((cols().find(c=>c.id===id)||{n:''}).n);
 function cmpPool(){return items.filter(i=>i.st===cmp.src&&tmatch(i)&&smatch(i)&&!cmp.seen.has(i.key))}
 function cmpStart(ka,kb){
@@ -1362,7 +1369,7 @@ function act(s){
 function undo(){
   const h=hist.pop();if(!h)return;
   const m=by();let last=null;
-  h.forEach(r=>{const it=m[r.key];if(it&&it.st!==r.prev){setSt(it,r.prev);last=it}});
+  h.forEach(r=>{const it=m[r.key];if(it&&it.st!==r.prev){setSt(it,r.prev);if(r.prev==='final'&&r.ord!=null){finals=finals.filter(k=>k!==it.key);finals.splice(Math.min(r.ord,finals.length),0,it.key);save()}last=it}});
   if(view==='swipe'){
     if(last)idx=Math.max(0,deck().findIndex(i=>i.key===last.key));
   }
@@ -1496,16 +1503,70 @@ addEventListener('scroll',()=>{
 },{passive:true});
 addEventListener('resize',()=>{if($('#g'))layoutGrid()},{passive:true});
 
+function fcmpPair(list){
+  const m=by();
+  if(!list)list=finals.map(k=>m[k]).filter(Boolean);
+  const n=list.length;
+  if(n<2){fcmp.on=false;return null}
+  fcmp.pos=Math.min(Math.max(0,fcmp.pos),n-2);
+  let i=fcmp.pos,j=i+1;
+  if(fcmp.flip){const t=i;i=j;j=t}
+  return {A:list[i],B:list[j],ai:i,bi:j,n};
+}
+function fcmpPane(side,it,slideNo){
+  return `<div class="pane" data-fside="${side}">
+  <div class="cshot"><span class="num">${slideNo}</span><div class="med" id="fmed${side==='a'?'A':'B'}"></div>${guideSVG()}<div class="cap"><span>${esc(it.file.name)}</span><span>Slide ${slideNo}</span></div></div>
+  <div class="judge"><button class="ok" data-fcpick="${side}">${ic('check',15)} Pick this one</button><button class="bad" data-fcreject="${side}">${ic('x',15)} Reject</button></div></div>`;
+}
+function fcmpPanel(list){
+  const pr=fcmpPair(list);if(!pr)return '';
+  return `<div class="panel fcmp"><div class="cmpbar"><b>Compare slides</b><span id="fcinfo" style="color:var(--mu);font-size:12.5px">Slides ${fcmp.pos+1}–${fcmp.pos+2} of ${pr.n}</span><span class="sp"></span>
+    <button data-fcprev title="Previous pair"${fcmp.pos<=0?' disabled':''}>${ic('l',15)} Prev</button>
+    <button data-fcswap title="Swap the two sides">${ic('swap',15)} Swap</button>
+    <button data-fcnext title="Next pair"${fcmp.pos>=pr.n-2?' disabled':''}>Next ${ic('r',15)}</button>
+    <button data-fcexit title="Back to the slide grid">${ic('x',15)} Exit compare</button></div>
+  <div class="cmp">${fcmpPane('a',pr.A,pr.ai+1)}${fcmpPane('b',pr.B,pr.bi+1)}</div>
+  <div class="hintrow"><span><kbd>←</kbd> <kbd>→</kbd> step</span><span><kbd>1</kbd> pick left</span><span><kbd>2</kbd> pick right</span><span><kbd>Q</kbd> reject left</span><span><kbd>W</kbd> reject right</span><span><kbd>S</kbd> swap</span><span><kbd>Esc</kbd> exit</span></div></div>`;
+}
+function fcmpMount(){
+  const pr=fcmpPair();if(!pr)return;
+  mount($('#fmedA'),pr.A,true);mount($('#fmedB'),pr.B,true);
+}
+function fcmpStep(d){
+  const list=finals.map(k=>by()[k]).filter(Boolean);
+  if(list.length<2)return;
+  fcmp.pos=Math.min(Math.max(0,fcmp.pos+d),list.length-2);fcmp.flip=false;rFinal();
+}
+function fcmpSwap(){fcmp.flip=!fcmp.flip;rFinal()}
+function fcmpPick(side){
+  const pr=fcmpPair();if(!pr)return;
+  const win=side==='a'?pr.A:pr.B,lose=side==='a'?pr.B:pr.A;
+  pushHist([{key:lose.key,prev:lose.st,ord:finals.indexOf(lose.key)}]);setSt(lose,'keep');syncCounts();
+  toast(`Kept ${win.file.name}; ${lose.file.name} moved back to Candidates`,{label:'Undo',fn:()=>undo()});
+  rFinal();
+}
+function fcmpReject(side){
+  const pr=fcmpPair();if(!pr)return;
+  const it=side==='a'?pr.A:pr.B;
+  pushHist([{key:it.key,prev:it.st,ord:finals.indexOf(it.key)}]);setSt(it,'no');syncCounts();
+  toast(`Rejected ${it.file.name}`,{label:'Undo',fn:()=>undo()});
+  rFinal();
+}
 function rFinal(){
   const m=by(),n=finals.length,list=finals.map(k=>m[k]).filter(Boolean);
-  $('#body').innerHTML=`<div class="two"><div><div class="panel"><h3>Carousel order <span style="color:var(--mu);font-weight:400">&nbsp;<b class="${n>20?'over':''}">${n}</b> of 20</span></h3><p style="color:var(--mu);margin:0 0 20px;font-size:12px">Instagram carousels hold up to 20 slides. Slide 1 is your cover.</p>
-  ${n?`<div class="grid" id="fg">${list.map((i,x)=>`<div class="cell" data-k="${esc(i.key)}"><span class="num">${x+1}</span><div class="med"></div><div class="ord"><button data-m="-1">${ic('l',15)}</button><button data-m="x">${ic('x',15)}</button><button data-m="1">${ic('r',15)}</button></div></div>`).join('')}</div>
-  <p class="btnrow"><button id="cmppairs">${ic('swap',15)} Compare two at a time</button><button id="cp">${ic('copy',15)} Copy filenames in order</button><button id="dlfinal">${ic('dl',15)} Download these files</button> <span id="cpm" style="color:var(--mu);font-size:12px"></span></p>`:'<div class="empty">No final picks yet. Press the up arrow while swiping.</div>'}</div></div>
+  if(fcmp.on&&(view!=='grid'||cur!=='final'||n<2))fcmp.on=false;
+  const fcOn=fcmp.on;
+  const order=n?`<div class="grid" id="fg">${list.map((i,x)=>`<div class="cell" data-k="${esc(i.key)}"><span class="num">${x+1}</span><div class="med"></div><div class="ord"><button data-m="-1">${ic('l',15)}</button><button data-m="x">${ic('x',15)}</button><button data-m="1">${ic('r',15)}</button></div></div>`).join('')}</div>
+  <p class="btnrow"><button id="cmppairs">${ic('swap',15)} Compare side by side</button><button id="cp">${ic('copy',15)} Copy filenames in order</button><button id="dlfinal">${ic('dl',15)} Download these files</button> <span id="cpm" style="color:var(--mu);font-size:12px"></span></p>`:'<div class="empty">No final picks yet. Press the up arrow while swiping.</div>';
+  const leftPanel=fcOn?fcmpPanel(list):`<div class="panel"><h3>Carousel order <span style="color:var(--mu);font-weight:400">&nbsp;<b class="${n>20?'over':''}">${n}</b> of 20</span></h3><p style="color:var(--mu);margin:0 0 20px;font-size:12px">Instagram carousels hold up to 20 slides. Slide 1 is your cover.</p>
+  ${order}</div>`;
+  $('#body').innerHTML=`<div class="two${fcOn?' fincmp':''}"><div>${leftPanel}</div>
   <div><div class="panel"><h3>Music ideas</h3><div class="chips">${Object.keys(MOODS).map(k=>`<button data-mo="${k}" class="${k===mood?'on':''}">${k}</button>`).join('')}</div>
   ${MOODS[mood].map(([a,s])=>`<div class="song"><span>${esc(s)}<br><span style="color:var(--mu);font-size:12px">${esc(a)}</span></span><span><a target="_blank" rel="noopener" href="https://open.spotify.com/search/${encodeURIComponent(a+' '+s)}">Spotify</a><a target="_blank" rel="noopener" href="https://www.youtube.com/results?search_query=${encodeURIComponent(a+' '+s)}">YouTube</a></span></div>`).join('')}
   <p style="color:var(--mu);font-size:12px;margin-bottom:0">A starter list. Add the actual track in Instagram’s music picker when you post.</p></div>
   <div class="panel"><h3>Notes and caption</h3><textarea id="nt" placeholder="Caption ideas, chosen song…">${esc(notes)}</textarea></div></div></div>`;
-  if(n)lazy($('#fg'));
+  if(fcOn)fcmpMount();
+  else if(n)lazy($('#fg'));
   const nt=$('#nt');if(nt)nt.oninput=e=>{notes=e.target.value;save()};
 }
 function bulk(){
@@ -1623,10 +1684,10 @@ document.addEventListener('click',e=>{
     it.err=null;it.painted=false;it.prefetching=null;it.heif=undefined;
     const box=el.closest('.med');
     return box?mount(box,it,box.closest('.cell')?false:true):render()}
-  if(el=g('[data-c]')){cur=el.dataset.c;idx=0;sel.clear();search='';return render()}
+  if(el=g('[data-c]')){cur=el.dataset.c;idx=0;sel.clear();search='';fcmp.on=false;return render()}
   if(g('#addc')){const v=$('#nc').value.trim();if(v){S.cols=[...(S.cols||[]),{id:'c'+Date.now().toString(36),n:v}];save();render()}return}
   if(g('#reopen')){$('#inDir').click();return}
-  if(el=g('[data-v]')){view=el.dataset.v;sel.clear();return render()}
+  if(el=g('[data-v]')){view=el.dataset.v;sel.clear();if(view!=='grid')fcmp.on=false;return render()}
   if(el=g('[data-a]')){el.dataset.a==='undo'?undo():act(el.dataset.a);return}
   if(el=g('[data-qclear]')){search='';return render()}
   if(el=g('[data-kill]')){e.stopPropagation();const it=by()[el.dataset.kill];if(!it)return;
@@ -1663,9 +1724,15 @@ document.addEventListener('click',e=>{
   if(g('[data-cmpswap]')){const t=cmp.a;cmp.a=cmp.b;cmp.b=t;return rCompare()}
   if(g('[data-cmpnext]')){return cmpNextPair()}
   if(g('[data-cmpdone]')){cmp.many=null;view=cmp.back==='compare'?'grid':cmp.back;return render()}
+  if(el=g('[data-fcpick]')){return fcmpPick(el.dataset.fcpick)}
+  if(el=g('[data-fcreject]')){return fcmpReject(el.dataset.fcreject)}
+  if(g('[data-fcprev]')){return fcmpStep(-1)}
+  if(g('[data-fcnext]')){return fcmpStep(1)}
+  if(g('[data-fcswap]')){return fcmpSwap()}
+  if(g('[data-fcexit]')){fcmp.on=false;return rFinal()}
   if(g('#cmppairs')){const m=by(),list=finals.map(k=>m[k]).filter(Boolean);
     if(list.length<2){toast('Add at least two photos to the final cut first');return}
-    cmp.src='final';return cmpStart(list[0].key,list[1].key)}
+    fcmp.on=true;fcmp.pos=0;fcmp.flip=false;return rFinal()}
   if(el=g('[data-open]')){e.stopPropagation();view='swipe';idx=Math.max(0,deck().findIndex(i=>i.key===el.dataset.open));sel.clear();return render()}
   if(g('[data-selall]')){deck().forEach(i=>sel.add(i.key));rGrid();bulk();return}
   if(g('[data-selnone]')){sel.clear();rGrid();bulk();return}
@@ -1703,7 +1770,7 @@ async function sheetAction(a){
     try{localStorage.removeItem(SLUG);localStorage.removeItem('dump1')}catch(e){}
     await openDB();
     try{DB&&DB.transaction('media','readwrite').objectStore('media').clear()}catch(e){}
-    mediaIdx=[];S={};S.set={...DEF};finals=[];notes='';hist=[];sel.clear();
+    mediaIdx=[];S={};S.set={...DEF};finals=[];notes='';hist=[];sel.clear();fcmp.on=false;
     items.forEach(i=>{i.st='new';i.painted=false;i.prefetching=null});
     applyTheme();applyCss();closeSheet();render();toast('Reset. Starting fresh');
     return;
@@ -1742,6 +1809,7 @@ document.addEventListener('keydown',e=>{
     if(menuEl){closeMenu();return}
     if(sheet){closeSheet();return}
     if(view==='compare'){cmp.many=null;view=cmp.back==='compare'?'grid':cmp.back;return render()}
+    if(fcmp.on&&cur==='final'&&view==='grid'){fcmp.on=false;return render()}
     if(e.target.id==='q'&&search){search='';e.target.value='';const clr=$('[data-qclear]');if(clr)clr.style.display='none';const c=$('#cnt');if(c)c.textContent=cntText();bodyOnly();}
     if(e.target.blur)e.target.blur();
     return;
@@ -1750,6 +1818,18 @@ document.addEventListener('keydown',e=>{
   if(e.key==='/'&&!typing){e.preventDefault();const s=$('#q');s&&s.focus();return}
   if(e.key===','&&!typing){e.preventDefault();return openSheet('settings')}
   if(!items.length||typing)return;
+  if(view==='grid'&&cur==='final'&&fcmp.on){
+    const low=e.key.toLowerCase();
+    if(e.key==='ArrowLeft'){e.preventDefault();return fcmpStep(-1)}
+    if(e.key==='ArrowRight'){e.preventDefault();return fcmpStep(1)}
+    if(low==='1'){e.preventDefault();return fcmpPick('a')}
+    if(low==='2'){e.preventDefault();return fcmpPick('b')}
+    if(low==='q'){e.preventDefault();return fcmpReject('a')}
+    if(low==='w'){e.preventDefault();return fcmpReject('b')}
+    if(low==='s'){e.preventDefault();return fcmpSwap()}
+    if(e.key==='z'||e.key==='Backspace'){e.preventDefault();return undo()}
+    return;
+  }
   if(view==='compare'){
     if(cmp.many&&cmp.mode==='pairs'){
       const left=cmpInPlay();
